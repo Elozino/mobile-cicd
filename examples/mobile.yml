@@ -1,0 +1,81 @@
+# Copy to .github/workflows/mobile.yml in your app repo. It is the only file the app needs.
+# Replace YOUR_ORG, FULL_COMMIT_SHA (the commit your v1 tag points at) and the app values.
+name: Mobile
+
+on:
+  pull_request:                       # tests only
+  push:
+    branches: [develop, staging]      # deploy dev, staging
+    tags: ["v*"]                      # deploy prod
+  workflow_dispatch:
+    inputs:
+      environment: { description: Environment, type: choice, options: [dev, staging, prod] }
+      approved: { description: I approve deploying prod, type: boolean, default: false }
+
+permissions:
+  contents: read # fetch the code
+  actions: read # read who must approve an environment
+
+jobs:
+  dev:
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/develop' && github.event_name == 'push' || inputs.environment == 'dev'
+    uses: YOUR_ORG/mobile-cicd/.github/workflows/mobile-deploy.yml@FULL_COMMIT_SHA # v1
+    with:
+      environment: dev
+      android_application_id: com.acme.app.dev
+      android_firebase_app_id: "1:1234567890:android:abc123"
+      ios_bundle_id: com.acme.app.dev
+      ios_team_id: ABCDE12345
+      ios_firebase_app_id: "1:1234567890:ios:abc123"
+      tester_groups: developers
+      env_file: .env
+      vars: |
+        APP_ENV=dev
+        API_URL=https://dev-api.acme.com
+    secrets: &secrets # by name, so the workflow never sees your other secrets. Unused ones may stay empty
+      TOOLKIT_TOKEN: ${{ secrets.TOOLKIT_TOKEN }}
+      ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+      ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+      ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+      ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+      MATCH_GIT_URL: ${{ secrets.MATCH_GIT_URL }}
+      MATCH_PASSWORD: ${{ secrets.MATCH_PASSWORD }}
+      MATCH_GIT_BASIC_AUTHORIZATION: ${{ secrets.MATCH_GIT_BASIC_AUTHORIZATION }}
+      PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+      FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+      APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+      APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+      APP_STORE_CONNECT_KEY_BASE64: ${{ secrets.APP_STORE_CONNECT_KEY_BASE64 }}
+      APP_ENV_BASE64: ${{ secrets.APP_ENV_BASE64 }}
+      GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+      GOOGLE_SERVICE_INFO_PLIST_BASE64: ${{ secrets.GOOGLE_SERVICE_INFO_PLIST_BASE64 }}
+
+  staging:
+    if: github.ref == 'refs/heads/staging' && github.event_name == 'push' || inputs.environment == 'staging'
+    uses: YOUR_ORG/mobile-cicd/.github/workflows/mobile-deploy.yml@FULL_COMMIT_SHA # v1
+    with:
+      environment: staging            # goes to Play internal testing and TestFlight
+      android_application_id: com.acme.app.staging
+      ios_bundle_id: com.acme.app.staging
+      ios_team_id: ABCDE12345
+      env_file: .env
+      vars: |
+        APP_ENV=staging
+        API_URL=https://staging-api.acme.com
+    secrets: *secrets
+
+  prod:
+    if: github.ref_type == 'tag' && github.event_name == 'push' || inputs.environment == 'prod'
+    uses: YOUR_ORG/mobile-cicd/.github/workflows/mobile-deploy.yml@FULL_COMMIT_SHA # v1
+    with:
+      environment: prod               # goes to Play production (draft) and the App Store (not submitted)
+      approved: ${{ inputs.approved == true }}
+      allowed_refs: "tag:v*"
+      android_application_id: com.acme.app
+      ios_bundle_id: com.acme.app
+      ios_team_id: ABCDE12345
+      env_file: .env
+      vars: |
+        APP_ENV=prod
+        API_URL=https://api.acme.com
+    secrets: *secrets

@@ -1,0 +1,67 @@
+# mobile-ci.yml decides what runs; steps with nothing to do finish in seconds.
+# iOS needs a self-hosted macOS runner: Bitbucket has no hosted Macs. Without one,
+# remove the *ios lines or those steps will fail.
+image:
+  name: cimg/android:2026.12.1
+  run-as-user: 0
+
+definitions:
+  caches:
+    mobile: .mobile-ci-cache
+  steps:
+    - step: &checks
+        name: Checks
+        size: 2x
+        caches: [mobile]
+        script:
+          - bash ci/run.sh checks
+    - step: &android
+        name: Android
+        size: 2x
+        caches: [mobile]
+        script:
+          - bash ci/run.sh android
+        artifacts: [build-output/**]
+    - step: &ios
+        name: iOS
+        runs-on: [self.hosted, macos]
+        script:
+          - bash ci/run.sh ios
+        artifacts: [build-output/**]
+
+clone:
+  depth: full
+
+pipelines:
+  default:
+    - step: *checks
+    - parallel:
+        - step: *android
+        - step: *ios
+  tags:
+    "**":
+      - step: *checks
+      - parallel:
+          - step: *android
+          - step: *ios
+  pull-requests:
+    "**":
+      - step: *checks
+  custom:
+    deploy: # Pipelines > Run pipeline > deploy
+      - variables:
+          - name: MOBILE_CI_ENVIRONMENT
+            default: dev
+          - name: MOBILE_CI_PLATFORM
+            default: all
+            allowed-values: [all, android, ios]
+          - name: MOBILE_CI_ACTION
+            default: deploy
+            allowed-values: [deploy, build]
+          - name: MOBILE_CI_APPROVED
+            default: "false"
+            allowed-values: ["false", "true"]
+      - step: *checks
+      - parallel:
+          - step: *android
+          - step: *ios

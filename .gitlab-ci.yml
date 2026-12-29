@@ -1,0 +1,32 @@
+# mobile-ci.yml decides what runs. This generates and starts the matching child pipeline.
+# Manual run: Build > Pipelines > New pipeline, then fill in the variables below.
+variables:
+  GIT_DEPTH: "0"
+  MOBILE_CI_ENVIRONMENT: { value: "", description: "Environment name. Leave empty to follow the trigger rules" }
+  MOBILE_CI_PLATFORM: { value: all, options: [all, android, ios], description: "Platform" }
+  MOBILE_CI_ACTION: { value: deploy, options: [deploy, build], description: "Deploy, or build without uploading" }
+
+workflow:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH
+    - if: $CI_COMMIT_TAG
+
+stages: [plan, run]
+
+plan:
+  stage: plan
+  image: ruby:3.3
+  script:
+    - ruby ci/mobile_ci.rb gitlab-child mobile-child.yml
+  artifacts:
+    paths: [mobile-child.yml]
+    expire_in: 1 day
+
+mobile:
+  stage: run
+  trigger:
+    include:
+      - artifact: mobile-child.yml
+        job: plan
+    strategy: mirror

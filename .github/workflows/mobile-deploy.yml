@@ -1,0 +1,451 @@
+# Build, sign and ship a mobile app from any repo:
+#
+#   jobs:
+#     deploy:
+#       uses: YOUR_ORG/mobile-cicd/.github/workflows/mobile-deploy.yml@FULL_COMMIT_SHA # v1
+#       with: { environment: dev, android_application_id: com.acme.app.dev, ... }
+#       secrets: { ANDROID_KEY_ALIAS: "${{ secrets.ANDROID_KEY_ALIAS }}", ... }
+#
+# Nothing else is needed in the app repo. See examples/ for complete callers.
+name: Mobile deploy (reusable)
+
+on:
+  workflow_call:
+    inputs:
+      # --- What to run
+      environment:
+        description: 'Environment name, such as dev, staging or prod. Also selects the GitHub environment whose secrets are used'
+        type: string
+        default: ""
+      platform:
+        description: 'all, android or ios'
+        type: string
+        default: all
+      action:
+        description: 'deploy, build (no upload) or check (tests only)'
+        type: string
+        default: deploy
+      approved:
+        description: 'Approves a protected environment. Only counts on a manual run'
+        type: boolean
+        default: false
+      require_approval:
+        description: 'auto (on unless the name is dev, test, qa, staging or similar), true or false'
+        type: string
+        default: auto
+      allowed_refs:
+        description: 'Only build from these, such as tag:v*, branch:main'
+        type: string
+        default: ""
+      # --- App
+      stack:
+        description: 'auto, flutter, react-native, expo, native or kmp'
+        type: string
+        default: auto
+      working_directory:
+        description: 'App folder, for monorepos'
+        type: string
+        default: "."
+      version:
+        description: 'auto (from v1.2.3 git tags) or a fixed 1.2.3'
+        type: string
+        default: auto
+      tag_match:
+        description: 'Which git tags hold the version, such as mobile-v*'
+        type: string
+        default: ""
+      build_number:
+        description: 'timestamp or ci'
+        type: string
+        default: timestamp
+      build_number_offset:
+        description: 'Raise if the stores already hold higher build numbers'
+        type: number
+        default: 0
+      vars:
+        description: 'Public app settings, one NAME=value per line'
+        type: string
+        default: ""
+      env_file:
+        description: 'Where to write vars plus APP_ENV_BASE64, such as .env'
+        type: string
+        default: ""
+      checks:
+        description: 'Test commands, one per line. Empty uses the defaults for the stack'
+        type: string
+        default: ""
+      tester_groups:
+        description: 'Firebase or external TestFlight groups, comma separated'
+        type: string
+        default: ""
+      # --- Android (skipped without android_application_id)
+      android_application_id:
+        description: 'Such as com.acme.app'
+        type: string
+        default: ""
+      android_distribute:
+        description: 'firebase, play or none. Empty: firebase if android_firebase_app_id is set, else play'
+        type: string
+        default: ""
+      android_firebase_app_id:
+        description: 'Firebase app ID'
+        type: string
+        default: ""
+      android_track:
+        description: 'Play track. Empty: production for prod, else internal'
+        type: string
+        default: ""
+      android_release_status:
+        description: 'draft, completed, inProgress or halted'
+        type: string
+        default: draft
+      android_rollout:
+        description: 'Share of users, such as 0.1, with inProgress'
+        type: string
+        default: ""
+      android_flavor:
+        description: 'Gradle product flavor, if you use them'
+        type: string
+        default: ""
+      android_build_type:
+        description: 'Gradle build type'
+        type: string
+        default: release
+      android_module:
+        description: 'Gradle app module. Empty: detected'
+        type: string
+        default: ""
+      android_artifact:
+        description: 'apk or aab. Empty: aab for play, else apk'
+        type: string
+        default: ""
+      android_google_services_path:
+        description: 'Where to restore google-services.json. Empty: detected for Flutter and React Native'
+        type: string
+        default: ""
+      # --- iOS (skipped without ios_bundle_id)
+      ios_bundle_id:
+        description: 'Such as com.acme.app'
+        type: string
+        default: ""
+      ios_team_id:
+        description: 'Apple team ID. Required for iOS'
+        type: string
+        default: ""
+      ios_distribute:
+        description: 'firebase, testflight, app_store or none. Empty: firebase if ios_firebase_app_id is set, app_store for prod, else testflight'
+        type: string
+        default: ""
+      ios_firebase_app_id:
+        description: 'Firebase app ID'
+        type: string
+        default: ""
+      ios_scheme:
+        description: 'Xcode scheme. Empty: detected'
+        type: string
+        default: ""
+      ios_configuration:
+        description: 'Xcode configuration'
+        type: string
+        default: Release
+      ios_target:
+        description: 'App target. Empty: detected'
+        type: string
+        default: ""
+      ios_extension_targets:
+        description: 'Widgets and other extensions, one Target=bundle.id per line'
+        type: string
+        default: ""
+      ios_submit_for_review:
+        description: 'Submit to App Review after uploading'
+        type: boolean
+        default: false
+      ios_uses_non_exempt_encryption:
+        description: 'true or false, to answer the Apple encryption question'
+        type: string
+        default: ""
+      ios_google_service_info_path:
+        description: 'Where to restore GoogleService-Info.plist. Empty: detected for Flutter'
+        type: string
+        default: ""
+      # --- Tools and runners
+      flutter_version:
+        description: 'Exact version. Channels such as stable work outside protected environments'
+        type: string
+        default: "3.50.4"
+      node_version:
+        description: 'Exact or major version'
+        type: string
+        default: "24.24.0"
+      java_version:
+        description: 'Major version'
+        type: string
+        default: "17"
+      xcode_version:
+        description: 'Such as 26.6. Empty: the default on the runner'
+        type: string
+        default: ""
+      linux_runner:
+        description: 'Runner label'
+        type: string
+        default: ubuntu-24.04
+      macos_runner:
+        description: 'Runner label'
+        type: string
+        default: macos-26
+    secrets:
+      # --- Every Android build
+      ANDROID_KEYSTORE_BASE64: { required: false, description: "Upload keystore, base64" }
+      ANDROID_KEYSTORE_PASSWORD: { required: false, description: "Keystore password" }
+      ANDROID_KEY_ALIAS: { required: false, description: "Key alias" }
+      ANDROID_KEY_PASSWORD: { required: false, description: "Key password" }
+      # --- Every iOS build
+      MATCH_GIT_URL: { required: false, description: "Private repo holding the certificates" }
+      MATCH_PASSWORD: { required: false, description: "Encrypts that repo" }
+      MATCH_GIT_BASIC_AUTHORIZATION: { required: false, description: "base64 of username:token for an https repo" }
+      # --- Where builds go
+      PLAY_SERVICE_ACCOUNT_JSON: { required: false, description: "For play" }
+      FIREBASE_SERVICE_ACCOUNT_JSON: { required: false, description: "For firebase" }
+      APP_STORE_CONNECT_KEY_ID: { required: false, description: "For testflight and app_store" }
+      APP_STORE_CONNECT_ISSUER_ID: { required: false, description: "For testflight and app_store" }
+      APP_STORE_CONNECT_KEY_BASE64: { required: false, description: "The .p8 key, base64. For testflight and app_store" }
+      # --- Optional
+      APP_ENV_BASE64: { required: false, description: "Extra lines for env_file, base64" }
+      GOOGLE_SERVICES_JSON_BASE64: { required: false, description: "google-services.json, base64" }
+      GOOGLE_SERVICE_INFO_PLIST_BASE64: { required: false, description: "GoogleService-Info.plist, base64" }
+      TOOLKIT_TOKEN: { required: false, description: "Read access to this repo, if it is private" }
+    outputs:
+      environment: { description: Environment, value: "${{ jobs.resolve.outputs.environment }}" }
+      version: { description: App version, value: "${{ jobs.resolve.outputs.version }}" }
+      held: { description: "true when the run is waiting for approval", value: "${{ jobs.resolve.outputs.held }}" }
+
+env:
+  MOBILE_CI_INPUTS: ${{ toJSON(inputs) }}
+
+permissions:
+  contents: read # fetch the code
+  actions: read # read who must approve an environment
+
+jobs:
+  resolve:
+    name: Plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      plan: ${{ steps.plan.outputs.plan }}
+      environment: ${{ steps.plan.outputs.environment }}
+      version: ${{ steps.plan.outputs.version }}
+      held: ${{ steps.plan.outputs.held }}
+      protected: ${{ steps.plan.outputs.protected }}
+      checks: ${{ steps.plan.outputs.checks }}
+      android: ${{ steps.plan.outputs.android }}
+      ios: ${{ steps.plan.outputs.ios }}
+      linux: ${{ steps.plan.outputs.linux }}
+      macos: ${{ steps.plan.outputs.macos }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { fetch-depth: 0, persist-credentials: false }
+      - &toolkit
+        name: Fetch toolkit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: # this workflow's own repo, at exactly the version that was called
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          token: ${{ secrets.TOOLKIT_TOKEN || github.token }}
+          path: .mobile-ci-toolkit
+          persist-credentials: false
+      - id: plan
+        name: Decide what to run
+        run: ruby .mobile-ci-toolkit/ci/mobile_ci.rb resolve
+        env:
+          MOBILE_CI_ENVIRONMENT: ${{ inputs.environment }}
+          MOBILE_CI_PLATFORM: ${{ inputs.platform }}
+          MOBILE_CI_ACTION: ${{ inputs.action }}
+          MOBILE_CI_APPROVED: ${{ inputs.approved }}
+          GITHUB_TOKEN: ${{ github.token }}
+
+  # Runs app code, so it gets no secrets.
+  checks:
+    name: Checks
+    needs: resolve
+    if: needs.resolve.outputs.checks == 'true'
+    runs-on: ${{ needs.resolve.outputs.linux }}
+    timeout-minutes: 45
+    env:
+      MOBILE_CI_RESOLVED: ${{ needs.resolve.outputs.plan }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { fetch-depth: 0, persist-credentials: false }
+      - *toolkit
+      - &ruby
+        uses: ruby/setup-ruby@34b365e1e32b15356c6b9ac5c747c8bcfc9ffd5b # v1.353.0
+        with: { ruby-version: "3.3" }
+      - &cache
+        name: Cache
+        if: needs.resolve.outputs.protected != 'true' # nothing cached ever reaches a protected build
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .mobile-ci-cache
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: mobile-${{ github.job }}-${{ needs.resolve.outputs.environment || 'checks' }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('mobile-ci.yml', '.mobile-ci-toolkit/ci/Gemfile*', '**/pubspec.lock', '**/package-lock.json', '**/yarn.lock', '**/pnpm-lock.yaml', '**/Podfile.lock', '**/*.gradle*', '**/gradle-wrapper.properties') }}
+          restore-keys: mobile-${{ github.job }}-${{ needs.resolve.outputs.environment || 'checks' }}-${{ runner.os }}-${{ runner.arch }}-
+      - name: Run checks
+        run: bash .mobile-ci-toolkit/ci/run.sh checks
+
+  # Tests every key within a minute or so, before anyone waits for a build. Runs no app code.
+  preflight:
+    name: Check secrets
+    needs: [resolve, checks]
+    if: needs.resolve.outputs.android == 'true' || needs.resolve.outputs.ios == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: ${{ needs.resolve.outputs.environment }}
+    steps:
+      - *toolkit
+      - name: Check secrets
+        run: ruby .mobile-ci-toolkit/ci/mobile_ci.rb preflight
+        env:
+          MOBILE_CI_RESOLVED: ${{ needs.resolve.outputs.plan }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+          FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+          MATCH_GIT_URL: ${{ secrets.MATCH_GIT_URL }}
+          MATCH_PASSWORD: ${{ secrets.MATCH_PASSWORD }}
+          MATCH_GIT_BASIC_AUTHORIZATION: ${{ secrets.MATCH_GIT_BASIC_AUTHORIZATION }}
+          APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+          APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+          APP_STORE_CONNECT_KEY_BASE64: ${{ secrets.APP_STORE_CONNECT_KEY_BASE64 }}
+
+  # Runs app code and its dependencies. It only gets files that ship inside the app, never a signing or store key.
+  android-build:
+    name: Build Android
+    needs: [resolve, checks]
+    if: needs.resolve.outputs.android == 'true'
+    runs-on: ${{ needs.resolve.outputs.linux }}
+    timeout-minutes: 90
+    environment: ${{ needs.resolve.outputs.environment }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { fetch-depth: 0, persist-credentials: false }
+      - *toolkit
+      - *ruby
+      - *cache
+      - name: Build Android
+        run: bash .mobile-ci-toolkit/ci/run.sh android-build
+        env:
+          MOBILE_CI_RESOLVED: ${{ needs.resolve.outputs.plan }}
+          APP_ENV_BASE64: ${{ secrets.APP_ENV_BASE64 }}
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android-unsigned-${{ needs.resolve.outputs.environment }}
+          path: build-output/unsigned/android/
+          if-no-files-found: error
+          overwrite: true # a re-run replaces the earlier attempt's files
+          retention-days: 7 # long enough to wait for an approval
+
+  # Holds the keys, on a clean machine: no app checkout, no cache, no app code.
+  android-release:
+    name: Sign and ship Android
+    needs: [resolve, preflight, android-build]
+    runs-on: ${{ needs.resolve.outputs.linux }}
+    timeout-minutes: 60
+    environment: ${{ needs.resolve.outputs.environment }}
+    concurrency:
+      group: mobile-android-${{ needs.resolve.outputs.environment }}
+      cancel-in-progress: false
+    steps:
+      - *toolkit
+      - *ruby
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: android-unsigned-${{ needs.resolve.outputs.environment }}
+          path: build-output/unsigned/android
+      - name: Sign and ship
+        run: bash .mobile-ci-toolkit/ci/run.sh android-release
+        env:
+          MOBILE_CI_RESOLVED: ${{ needs.resolve.outputs.plan }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+          FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: android-${{ needs.resolve.outputs.environment }}
+          path: build-output/release/
+          if-no-files-found: ignore
+          overwrite: true
+          retention-days: ${{ needs.resolve.outputs.protected == 'true' && 1 || 7 }}
+
+  # Runs app code and its dependencies. It only gets files that ship inside the app, never a signing or store key.
+  ios-build:
+    name: Build iOS
+    needs: [resolve, checks]
+    if: needs.resolve.outputs.ios == 'true'
+    runs-on: ${{ needs.resolve.outputs.macos }}
+    timeout-minutes: 120
+    environment: ${{ needs.resolve.outputs.environment }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { fetch-depth: 0, persist-credentials: false }
+      - *toolkit
+      - *ruby
+      - *cache
+      - name: Build iOS
+        run: bash .mobile-ci-toolkit/ci/run.sh ios-build
+        env:
+          MOBILE_CI_RESOLVED: ${{ needs.resolve.outputs.plan }}
+          APP_ENV_BASE64: ${{ secrets.APP_ENV_BASE64 }}
+          GOOGLE_SERVICE_INFO_PLIST_BASE64: ${{ secrets.GOOGLE_SERVICE_INFO_PLIST_BASE64 }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ios-unsigned-${{ needs.resolve.outputs.environment }}
+          path: build-output/unsigned/ios/
+          if-no-files-found: error
+          overwrite: true # a re-run replaces the earlier attempt's files
+          retention-days: 7 # long enough to wait for an approval
+
+  # Holds the keys, on a clean machine: no app checkout, no cache, no app code.
+  ios-release:
+    name: Sign and ship iOS
+    needs: [resolve, preflight, ios-build]
+    runs-on: ${{ needs.resolve.outputs.macos }}
+    timeout-minutes: 60
+    environment: ${{ needs.resolve.outputs.environment }}
+    concurrency:
+      group: mobile-ios-${{ needs.resolve.outputs.environment }}
+      cancel-in-progress: false
+    steps:
+      - *toolkit
+      - *ruby
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ios-unsigned-${{ needs.resolve.outputs.environment }}
+          path: build-output/unsigned/ios
+      - name: Sign and ship
+        run: bash .mobile-ci-toolkit/ci/run.sh ios-release
+        env:
+          MOBILE_CI_RESOLVED: ${{ needs.resolve.outputs.plan }}
+          MATCH_GIT_URL: ${{ secrets.MATCH_GIT_URL }}
+          MATCH_PASSWORD: ${{ secrets.MATCH_PASSWORD }}
+          MATCH_GIT_BASIC_AUTHORIZATION: ${{ secrets.MATCH_GIT_BASIC_AUTHORIZATION }}
+          APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+          APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+          APP_STORE_CONNECT_KEY_BASE64: ${{ secrets.APP_STORE_CONNECT_KEY_BASE64 }}
+          FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: ios-${{ needs.resolve.outputs.environment }}
+          path: build-output/release/
+          if-no-files-found: ignore
+          overwrite: true
+          retention-days: ${{ needs.resolve.outputs.protected == 'true' && 1 || 7 }}

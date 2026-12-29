@@ -1,0 +1,23 @@
+# Run by hand once, and again to update tools. Download the file it makes and commit it as ci/Gemfile.lock.
+name: Lock tool versions
+on: workflow_dispatch
+permissions:
+  contents: read # fetch the code
+concurrency:
+  group: lock-tools
+  cancel-in-progress: true
+jobs:
+  lock:
+    name: Lock
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: ruby/setup-ruby@34b365e1e32b15356c6b9ac5c747c8bcfc9ffd5b # v1.353.0
+        with: { ruby-version: "3.3", bundler: "4.0.18" }
+      - name: Lock versions and checksums
+        run: bundle lock --update --add-checksums --add-platform x86_64-linux arm64-darwin x86_64-darwin
+        env: { BUNDLE_GEMFILE: ci/Gemfile }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: Gemfile.lock, path: ci/Gemfile.lock, if-no-files-found: error }

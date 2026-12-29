@@ -1,0 +1,121 @@
+# The only file you edit per app. Every CI platform reads it.
+# Check it with:  ruby ci/mobile_ci.rb validate
+
+app:
+  stack: auto          # auto | flutter | react-native | expo | native | kmp
+  root: .              # folder holding the app, for monorepos
+  version: auto        # auto = from git tags like v1.2.3, or a fixed "1.2.3"
+  # tag_match: "mobile-v*"  # monorepos: which git tags hold this app's version
+  build_number: timestamp   # timestamp (safe for re-runs and CI switches) | ci (the CI's run number)
+  build_number_offset: 0    # raise this if the stores already hold a higher number
+
+tools:
+  flutter: 3.50.4      # exact version; protected environments refuse channels such as stable
+  node: 24.24.0
+  java: 17
+  # xcode: "26.6"      # defaults to the runner's selected Xcode
+
+# --- Secrets this pipeline reads. Do NOT write their values in this file. ----
+# Add them by these exact names in your CI's secret settings (see README.md).
+# A run stops at the start and names any that are missing.
+#
+#   Every Android build:   ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD,
+#                          ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD
+#   Every iOS build:       MATCH_GIT_URL, MATCH_PASSWORD, MATCH_GIT_BASIC_AUTHORIZATION
+#   distribute: firebase   FIREBASE_SERVICE_ACCOUNT_JSON
+#   distribute: play       PLAY_SERVICE_ACCOUNT_JSON
+#   distribute: testflight or app_store
+#                          APP_STORE_CONNECT_KEY_ID, APP_STORE_CONNECT_ISSUER_ID,
+#                          APP_STORE_CONNECT_KEY_BASE64
+#   Optional:              APP_ENV_BASE64 (extra lines for env_file)
+
+# --- What triggers what. First match wins; no match means nothing runs. ------
+# event:       push | tag | pull_request | schedule
+# pattern:     branch or tag glob, or a list (for pull requests: the target branch)
+# action:      deploy (default) | build (no upload) | check (tests only)
+# platforms:   [android, ios] (default: whatever the environment defines)
+# Manual runs need no rule: you type the environment when starting the run.
+triggers:
+  - { event: pull_request, pattern: "*", action: check }
+  - { event: tag, pattern: "v*-rc*", environment: staging }
+  - { event: tag, pattern: "v*", environment: prod }
+  - { event: push, pattern: develop, environment: dev }
+  - { event: push, pattern: [staging, "release/*"], environment: staging }
+
+# --- Shared by every environment, unless it overrides them. ------------------
+defaults:
+  # env_file: .env     # written before the build from `vars` plus the APP_ENV_BASE64 secret
+  android:
+    build_type: release
+    # secret_files:    # files to restore from a base64 secret; works under ios: too
+    #   android/app/google-services.json: GOOGLE_SERVICES_JSON_BASE64
+  ios:
+    team_id: CHANGE_ME          # Apple team ID, 10 characters
+    configuration: Release
+    # uses_non_exempt_encryption: false   # answers Apple's encryption question, if that is true for your app
+
+# --- Add, rename or remove environments freely. ------------------------------
+# Delete an android: or ios: block to skip that platform.
+# android.distribute: firebase | play | none
+# ios.distribute:     firebase | testflight | app_store | none
+# flavor / scheme are optional. Without a flavor, application_id is applied for you.
+environments:
+  dev:
+    vars:
+      APP_ENV: dev
+      API_URL: https://dev-api.example.com
+    android:
+      application_id: com.example.app.dev
+      # flavor: dev
+      distribute: firebase
+      firebase_app_id: CHANGE_ME
+      groups: [developers]
+    ios:
+      bundle_id: com.example.app.dev
+      # scheme: dev
+      # configuration: Release-dev
+      distribute: firebase
+      firebase_app_id: CHANGE_ME
+      groups: [developers]
+
+  staging:
+    vars:
+      APP_ENV: staging
+      API_URL: https://staging-api.example.com
+    android:
+      application_id: com.example.app.staging
+      distribute: play
+      track: internal
+      release_status: draft     # use completed once the Play listing has been published
+    ios:
+      bundle_id: com.example.app.staging
+      distribute: testflight
+
+  prod:
+    require_approval: true      # already the default for any name that isn't dev, test, qa, staging or similar
+    allowed_refs: ["tag:v*"]    # refuses any other branch or tag, manual runs included
+    vars:
+      APP_ENV: prod
+      API_URL: https://api.example.com
+    android:
+      application_id: com.example.app
+      distribute: play
+      track: production
+      release_status: draft     # you press the final button in Play Console
+    ios:
+      bundle_id: com.example.app
+      distribute: app_store
+      submit_for_review: false  # you press the final button in App Store Connect
+
+# --- Where jobs run (GitHub and GitLab). --------------------------------------
+runners:
+  github: { linux: ubuntu-24.04, macos: macos-26 }
+  gitlab:
+    linux_image: cimg/android:2026.12.1
+    macos_tag: saas-macos-medium-m1
+    macos_image: macos-26-xcode-26
+
+# Tests run before every deploy. Uncomment to replace the per-stack defaults.
+# checks:
+#   - flutter analyze
+#   - flutter test

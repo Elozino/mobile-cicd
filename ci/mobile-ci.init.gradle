@@ -1,0 +1,20 @@
+// Copied into the Gradle user home by mobile_ci.rb for one build, then removed.
+// Sets version (and application ID when no flavor is used) on the app module.
+import org.gradle.api.Action
+
+allprojects { project ->
+    project.plugins.withId('com.android.application') {
+        def prop = { name -> project.providers.gradleProperty("mobileCi.$name").getOrNull() }
+        def code = prop('versionCode')
+        def versionLabel = prop('versionName')
+        def appId = prop('applicationId')
+        def components = project.extensions.getByName('androidComponents')
+        components.onVariants(components.selector().all(), { variant ->
+            if (appId) variant.applicationId.set(appId)
+            variant.outputs.each { output ->
+                if (code) output.versionCode.set(code as Integer)
+                if (versionLabel) output.versionName.set(versionLabel)
+            }
+        } as Action)
+    }
+}

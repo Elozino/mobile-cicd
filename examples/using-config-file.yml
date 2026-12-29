@@ -1,0 +1,44 @@
+# Alternative: keep settings in a mobile-ci.yml in the app repo instead of passing them here.
+name: Mobile
+
+on:
+  push:
+    branches: ["**"]
+    tags: ["**"]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      environment: { description: "Environment name from mobile-ci.yml", required: true, default: dev }
+      platform: { description: Platform, type: choice, options: [all, android, ios], default: all }
+      action: { description: Action, type: choice, options: [deploy, build], default: deploy }
+      approved: { description: "I approve deploying to a protected environment", type: boolean, default: false }
+
+permissions:
+  contents: read # fetch the code
+  actions: read # read who must approve an environment
+
+jobs:
+  mobile:
+    uses: YOUR_ORG/mobile-cicd/.github/workflows/mobile-deploy.yml@FULL_COMMIT_SHA # v1
+    with:
+      environment: ${{ inputs.environment || '' }}
+      platform: ${{ inputs.platform || 'all' }}
+      action: ${{ inputs.action || 'deploy' }}
+      approved: ${{ inputs.approved || false }}
+    secrets: # by name, so the workflow never sees your other secrets. Unused ones may stay empty
+      TOOLKIT_TOKEN: ${{ secrets.TOOLKIT_TOKEN }}
+      ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+      ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+      ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+      ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+      MATCH_GIT_URL: ${{ secrets.MATCH_GIT_URL }}
+      MATCH_PASSWORD: ${{ secrets.MATCH_PASSWORD }}
+      MATCH_GIT_BASIC_AUTHORIZATION: ${{ secrets.MATCH_GIT_BASIC_AUTHORIZATION }}
+      PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+      FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+      APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+      APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+      APP_STORE_CONNECT_KEY_BASE64: ${{ secrets.APP_STORE_CONNECT_KEY_BASE64 }}
+      APP_ENV_BASE64: ${{ secrets.APP_ENV_BASE64 }}
+      GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+      GOOGLE_SERVICE_INFO_PLIST_BASE64: ${{ secrets.GOOGLE_SERVICE_INFO_PLIST_BASE64 }}

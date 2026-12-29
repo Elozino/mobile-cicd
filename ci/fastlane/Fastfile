@@ -1,0 +1,276 @@
+# Called by ci/mobile_ci.rb, which passes the resolved job in MOBILE_CI_JOB.
+require 'json'
+
+opt_out_usage
+
+def job
+  @job ||= JSON.parse(File.read(ENV.fetch('MOBILE_CI_JOB')))
+end
+
+def cfg = job['config']
+def plan = job['plan']
+
+def secret(name)
+  value = ENV[name].to_s
+  value.strip.empty? ? nil : value
+end
+
+def firebase_upload(options)
+  firebase_app_distribution({
+    app: cfg['firebase_app_id'],
+    groups: cfg['groups'] && Array(cfg['groups']).join(','),
+    release_notes: plan['notes'],
+    service_credentials_json_data: secret('FIREBASE_SERVICE_ACCOUNT_JSON')
+  }.merge(options))
+end
+
+platform :android do
+  lane :upload do
+    file = job['artifact']
+    bundle = file.end_with?('.aab')
+    case cfg['distribute']
+    when 'firebase'
+      firebase_upload(android_artifact_path: file, android_artifact_type: bundle ? 'AAB' : 'APK')
+    when 'play'
+      options = {
+        package_name: cfg['application_id'], track: cfg['track'] || 'internal',
+        release_status: cfg['release_status'] || 'draft',
+        json_key_data: secret('PLAY_SERVICE_ACCOUNT_JSON'),
+        skip_upload_metadata: true, skip_upload_changelogs: true,
+        skip_upload_images: true, skip_upload_screenshots: true
+      }
+      options[bundle ? :aab : :apk] = file
+      options[:changes_not_sent_for_review] = true if cfg['changes_not_sent_for_review']
+      options[:in_app_update_priority] = cfg['in_app_update_priority'] if cfg['in_app_update_priority']
+      options[:rollout] = cfg['rollout'].to_s if cfg['rollout']
+      upload_to_play_store(options)
+    end
+  end
+end
+
+platform :ios do
+  # Runs the app's build scripts, so it gets no certificates or keys.
+  lane :archive do
+    require 'xcodeproj'
+    configuration = cfg['configuration'] || 'Release'
+    project_path = Dir.glob(File.join(job['ios_dir'], cfg['project'] || '*.xcodeproj'))
+                      .reject { |p| p.end_with?('Pods.xcodeproj') }.first
+    UI.user_error!("No .xcodeproj in #{job['ios_dir']}") unless project_path
+    workspace = Dir.glob(File.join(job['ios_dir'], cfg['workspace'] || '*.xcworkspace')).first
+    project = Xcodeproj::Project.open(project_path)
+    app_targets = project.targets.select do |t|
+      t.respond_to?(:product_type) && t.product_type == 'com.apple.product-type.application'
+    end
+    main = cfg['target'] || app_targets.first&.name
+    UI.user_error!('No app target found. Set ios.target') unless main
+
+    # Main app plus any extensions listed as ios.targets: { WidgetExtension: com.example.app.widget }
+    targets = { main => cfg['bundle_id'] }.merge(cfg['targets'] || {})
+    check_targets(project, targets, main, configuration)
+    stamp_project(project_path, targets, configuration)
+
+    options = {
+      scheme: cfg['scheme'] || (job['stack'] == 'flutter' ? 'Runner' : main), configuration: configuration, clean: true,
+      archive_path: job['archive'], skip_package_ipa: true, skip_codesigning: true
+    }
+    workspace ? options[:workspace] = workspace : options[:project] = project_path
+    build_app(options)
+    attach_entitlements(project_path, targets, configuration)
+  end
+
+  # Signs and uploads. Runs no app code.
+  lane :release do
+    store = %w[testflight app_store].include?(cfg['distribute'])
+    match_type = store ? 'appstore' : 'adhoc'
+    ids = [cfg['bundle_id'], *(cfg['targets'] || {}).values]
+
+    setup_ci(force: true)
+    match(
+      type: match_type, readonly: true, app_identifier: ids, team_id: cfg['team_id'],
+      git_url: secret('MATCH_GIT_URL'), git_basic_authorization: secret('MATCH_GIT_BASIC_AUTHORIZATION')
+    )
+    profiles = ids.to_h { |id| [id, ENV.fetch("sigh_#{id}_#{match_type}_profile-name")] }
+    ipa = export_ipa(store ? 'app-store-connect' : 'release-testing', profiles)
+    check_ipa(ipa)
+    check_entitlements(ipa)
+    next if plan['action'] == 'build'
+
+    case cfg['distribute']
+    when 'firebase' then firebase_upload(ipa_path: ipa)
+    when 'testflight', 'app_store'
+      api_key = app_store_connect_api_key(
+        key_id: secret('APP_STORE_CONNECT_KEY_ID'), issuer_id: secret('APP_STORE_CONNECT_ISSUER_ID'),
+        key_content: secret('APP_STORE_CONNECT_KEY_BASE64'), is_key_content_base64: true
+      )
+      cfg['distribute'] == 'testflight' ? to_testflight(api_key, ipa) : to_app_store(api_key, ipa)
+    end
+  ensure
+    # Self-hosted Macs: remove the signing keychain and put the user's default back.
+    if File.exist?(File.expand_path('~/Library/Keychains/fastlane_tmp_keychain-db'))
+      delete_keychain(name: 'fastlane_tmp_keychain')
+    end
+  end
+end
+
+def run!(*cmd)
+  require 'open3'
+  out, err, status = Open3.capture3(*cmd)
+  UI.user_error!("#{cmd.first(2).join(' ')} failed:\n#{(out + err)[-3000..] || out + err}") unless status.success?
+  out
+end
+
+def export_ipa(method, profiles)
+  require 'plist'
+  require 'tmpdir'
+  Dir.mktmpdir do |dir|
+    settings = { method: method, destination: 'export', signingStyle: 'manual', signingCertificate: 'Apple Distribution',
+                 teamID: cfg['team_id'], provisioningProfiles: profiles, manageAppVersionAndBuildNumber: false }
+    File.write("#{dir}/export.plist", settings.to_plist)
+    run!('xcodebuild', '-exportArchive', '-archivePath', job['archive'], '-exportPath', "#{dir}/out", '-exportOptionsPlist', "#{dir}/export.plist")
+    built = Dir.glob("#{dir}/out/*.ipa")
+    UI.user_error!("Expected one .ipa, found #{built.length}") unless built.length == 1
+    target = File.join(job['output'], "#{plan['environment']}-#{plan['version']}-#{plan['build_number']}.ipa")
+    FileUtils.cp(built.first, target)
+    target
+  end
+end
+
+# An unsigned archive has nowhere to keep entitlements (push, associated domains, app groups), and an
+# export would silently drop them. A signature with no identity (-) carries them to the release step.
+def attach_entitlements(project_path, targets, configuration)
+  require 'tmpdir'
+  project = Xcodeproj::Project.open(project_path)
+  wanted = targets.to_h do |name, bundle_id|
+    target = project.targets.find { |t| t.name == name }
+    config = target.build_configurations.find { |c| c.name == configuration }
+    path = config.resolve_build_setting('CODE_SIGN_ENTITLEMENTS', target).to_s.gsub(/\$[({](SRCROOT|PROJECT_DIR)[)}]\/?/, '')
+    next [bundle_id, nil] if path.empty?
+
+    file = File.expand_path(path, File.dirname(project_path))
+    UI.user_error!("#{name}: entitlements file not found: #{path}") unless File.file?(file)
+    [bundle_id, expand_entitlements(Xcodeproj::Plist.read_from_path(file), bundle_id)]
+  end
+  # Inside out: a container's signature covers what it holds.
+  code = Dir.glob(File.join(job['archive'], 'Products/Applications/**/*.{framework,dylib,appex,app}')).sort_by { |p| -p.count('/') }
+  Dir.mktmpdir do |dir|
+    code.each do |path|
+      cmd = ['codesign', '--force', '--sign', '-', '--timestamp=none']
+      if path.end_with?('.app', '.appex')
+        id = Xcodeproj::Plist.read_from_path(File.join(path, 'Info.plist'))['CFBundleIdentifier']
+        UI.user_error!("#{File.basename(path)} (#{id}) needs its own profile. Add it under ios.targets") unless wanted.key?(id)
+        if wanted[id]
+          Xcodeproj::Plist.write_to_path(wanted[id], "#{dir}/e.plist")
+          cmd += ['--generate-entitlement-der', '--entitlements', "#{dir}/e.plist"]
+        end
+      end
+      run!(*cmd, path)
+    end
+  end
+end
+
+def expand_entitlements(value, bundle_id)
+  case value
+  when Hash then value.to_h { |k, v| [k, expand_entitlements(v, bundle_id)] }
+  when Array then value.map { |v| expand_entitlements(v, bundle_id) }
+  when String
+    done = value.gsub(/\$[({](AppIdentifierPrefix|TeamIdentifierPrefix)[)}]/, "#{cfg['team_id']}.")
+                .gsub(/\$[({](PRODUCT_BUNDLE_IDENTIFIER|CFBundleIdentifier)[)}]/, bundle_id)
+    UI.user_error!("Entitlement '#{value}' uses a build setting that can't be filled in. Write its value out") if done.match?(/\$[({]/)
+    done
+  else value
+  end
+end
+
+def entitlement_keys(path)
+  require 'plist'
+  xml = run!('codesign', '-d', '--entitlements', '-', '--xml', path)
+  xml.strip.empty? ? [] : Plist.parse_xml(xml).keys
+end
+
+# Refuses to ship an app that lost push notifications or another capability on the way.
+def check_entitlements(ipa)
+  require 'tmpdir'
+  Dir.mktmpdir do |dir|
+    run!('unzip', '-q', ipa, '-d', dir)
+    apps = Dir.glob(File.join(job['archive'], 'Products/Applications/**/*.{app,appex}'))
+    apps.each do |before|
+      after = File.join(dir, 'Payload', before.split('Products/Applications/').last)
+      lost = entitlement_keys(before) - entitlement_keys(after) - ['get-task-allow']
+      UI.user_error!("#{File.basename(before)} lost these capabilities: #{lost.join(', ')}. Enable them on its App ID, then renew its profile with match") if lost.any?
+    end
+  end
+end
+
+# Fails before the long build, with the real names to pick from.
+def check_targets(project, targets, main, configuration)
+  targets.each_key do |name|
+    target = project.targets.find { |t| t.name == name }
+    UI.user_error!("No target '#{name}'. Found: #{project.targets.map(&:name).join(', ')}") unless target
+    names = target.build_configurations.map(&:name)
+    UI.user_error!("#{name} has no configuration '#{configuration}'. Found: #{names.join(', ')}") unless names.include?(configuration)
+  end
+  embedded = project.targets.find { |t| t.name == main }.dependencies.map(&:target).compact.select do |t|
+    t.respond_to?(:product_type) && t.product_type.to_s.match?(/extension|watchapp|application\.on-demand/)
+  end
+  unsigned = embedded.map(&:name) - targets.keys
+  return if unsigned.empty?
+
+  UI.user_error!("These need their own bundle ID and profile. Add them under ios.targets: #{unsigned.join(', ')}")
+end
+
+# Never upload an app whose identity isn't the one this environment asked for.
+def check_ipa(ipa)
+  expected = { 'CFBundleIdentifier' => cfg['bundle_id'], 'CFBundleVersion' => plan['build_number'].to_s,
+               'CFBundleShortVersionString' => plan['version'] }
+  expected.each do |key, want|
+    got = get_ipa_info_plist_value(ipa: ipa, key: key)
+    UI.user_error!("The built app has #{key} '#{got}', expected '#{want}'") unless got.to_s == want
+  end
+end
+
+def to_testflight(api_key, ipa)
+  options = { api_key: api_key, ipa: ipa, app_identifier: cfg['bundle_id'] }
+  groups = Array(cfg['groups'])
+  if groups.empty?
+    options[:skip_waiting_for_build_processing] = true
+  else # External groups can only be assigned once Apple has processed the build.
+    options.merge!(distribute_external: true, groups: groups, changelog: plan['notes'])
+  end
+  upload_to_testflight(options)
+end
+
+def to_app_store(api_key, ipa)
+  upload_to_app_store(
+    api_key: api_key, ipa: ipa, app_identifier: cfg['bundle_id'], app_version: plan['version'],
+    skip_screenshots: true, skip_metadata: true, force: true,
+    submit_for_review: cfg['submit_for_review'] == true, automatic_release: cfg['automatic_release'] == true,
+    phased_release: cfg['phased_release'] == true, precheck_include_in_app_purchases: false
+  )
+end
+
+# Covers both modern projects (build settings) and Info.plist files with literal values.
+def stamp_project(project_path, targets, configuration)
+  project = Xcodeproj::Project.open(project_path)
+  project.targets.select { |t| targets.key?(t.name) }.each do |target|
+    config = target.build_configurations.find { |c| c.name == configuration }
+    UI.user_error!("#{target.name} has no build configuration named #{configuration}") unless config
+
+    config.build_settings['PRODUCT_BUNDLE_IDENTIFIER'] = targets[target.name]
+    config.build_settings['MARKETING_VERSION'] = plan['version']
+    config.build_settings['CURRENT_PROJECT_VERSION'] = plan['build_number'].to_s
+    # Answers Apple's export compliance question, which otherwise blocks each TestFlight build.
+    encryption = cfg['uses_non_exempt_encryption']
+    config.build_settings['INFOPLIST_KEY_ITSAppUsesNonExemptEncryption'] = encryption ? 'YES' : 'NO' unless encryption.nil?
+    plist = config.build_settings['INFOPLIST_FILE'].to_s.gsub(/\$[({](SRCROOT|PROJECT_DIR)[)}]\/?/, '')
+    path = File.expand_path(plist, File.dirname(project_path))
+    next if plist.empty? || plist.include?('$') || !File.file?(path)
+
+    data = Xcodeproj::Plist.read_from_path(path)
+    { 'CFBundleShortVersionString' => plan['version'], 'CFBundleVersion' => plan['build_number'].to_s }.each do |key, value|
+      data[key] = value if data[key] && !data[key].to_s.include?('$(')
+    end
+    data['ITSAppUsesNonExemptEncryption'] = encryption unless encryption.nil?
+    Xcodeproj::Plist.write_to_path(data, path)
+  end
+  project.save
+end

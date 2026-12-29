@@ -1,0 +1,47 @@
+# mobile-ci.yml decides what runs; builds with nothing to do stop early.
+workflows:
+  mobile:
+    name: Mobile
+    instance_type: mac_mini_m2
+    max_build_duration: 120
+    inputs:
+      environment:
+        description: Environment, or auto to follow the trigger rules
+        type: choice # a fixed list, so typed text can never run as a command. Match it to mobile-ci.yml
+        options: [auto, dev, staging, prod]
+        default: auto
+      platform:
+        description: Platform
+        type: choice
+        options: [all, android, ios]
+        default: all
+      action:
+        description: Deploy, or build without uploading
+        type: choice
+        options: [deploy, build]
+        default: deploy
+      approved:
+        description: I approve deploying to a protected environment
+        type: boolean
+        default: false
+    environment:
+      groups: [mobile_ci] # create this variable group for your secrets
+      xcode: latest
+      java: 17
+      node: 24.24.0
+    triggering:
+      events: [push, tag, pull_request]
+    cache:
+      cache_paths:
+        - .mobile-ci-cache
+        - ~/.gradle/caches
+    scripts:
+      - name: Check, build and deploy
+        script: |
+          export MOBILE_CI_ENVIRONMENT="${{ inputs.environment }}"
+          export MOBILE_CI_PLATFORM="${{ inputs.platform }}"
+          export MOBILE_CI_ACTION="${{ inputs.action }}"
+          export MOBILE_CI_APPROVED="${{ inputs.approved }}"
+          bash ci/run.sh checks android ios
+    artifacts:
+      - build-output/**
